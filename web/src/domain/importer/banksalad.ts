@@ -6,7 +6,7 @@
  */
 import type { AccountKind } from '../../data/types';
 import { normalizeDate, normHeader, parseAmount } from './columns';
-import { CARD_PAYMENT, merchantKey, RULES } from './categorize';
+import { CARD_PAYMENT, merchantKey, RULES, TRANSFER_HINT } from './categorize';
 import type { Sheet } from './xlsx';
 
 export type BsType = 'expense' | 'income' | 'transfer';
@@ -27,6 +27,8 @@ export interface BsRow {
   memo: string;
   kind: 'normal' | 'refund';
   transferKind: BsTransferKind | null;
+  /** 뱅크샐러드는 지출로 적었지만 이 앱이 이체로 바꾼 이유 */
+  fixedAs: 'card_payment' | null;
   merchantKey: string;
   /** 결제수단 묶음 키 */
   methodKey: string;
@@ -58,9 +60,26 @@ export interface BsCategory {
   suggested: string;
 }
 
+/** 지출·수입으로 따로 적혔지만 내 계좌 사이 이동으로 보이는 한 쌍 */
+export interface BsPair {
+  outLine: number;
+  inLine: number;
+  /** 주 단위, 양수 */
+  amount: number;
+  currency: string;
+  dayGap: number;
+  /** 이체·송금 같은 단서가 있음 → 기본으로 이체 처리 */
+  hint: boolean;
+  kind: BsTransferKind;
+}
+
 export interface BsFile {
   sheetName: string;
   rows: BsRow[];
+  /** 내 계좌끼리 옮긴 돈으로 보이는 지출↔수입 쌍 */
+  pairs: BsPair[];
+  /** 은행 계좌의 카드 대금 출금이 지출로 적혀 있어 이체로 바꾼 행 수 */
+  cardPaymentsFixed: number;
   methods: BsMethod[];
   categories: BsCategory[];
   period: { start: string; end: string } | null;
@@ -225,12 +244,17 @@ export function parseBanksalad(sheets: Sheet[]): BsFile {
     }
     const transferKind: BsTransferKind | null =
       type !== 'transfer' ? null : CARD_PAYMENT.test(description) || /카드\s*대금|결제\s*대금/.test(`${minor} ${description}`) ? 'card_payment' : /환전|외화|송금/.test(`${minor} ${description}`) ? 'fx_exchange' : 'between_accounts';
-    const flow = type === 'income' ? 'income' : 'expense';
+    // 은행 계좌에서 카드 대금이 "지출"로 빠진 행: 카드 사용액과 두 번 세지 않도록 이체로
+    const methodKind = guessAccountKind(method);
+    const cardBill =
+      type === 'expense' && kind === 'normal' && methodKind !== 'credit_card' && methodKind !== 'debit_card' && (CARD_PAYMENT.test(description) || /카드\s*대금|결제\s*대금/.test(minor));
+    const finalType: BsType = cardBill ? 'transfer' : type;
+    const flow = finalType === 'income' ? 'income' : 'expense';
     return {
       line,
       postedOn,
       time: cell(row, 'time'),
-      type,
+      type: finalType,
       amount: signed,
       currency,
       method,
@@ -239,7 +263,8 @@ export function parseBanksalad(sheets: Sheet[]): BsFile {
       description,
       memo: cell(row, 'memo'),
       kind,
-      transferKind,
+      transferKind: cardBill ? 'card_payment' : transferKind,
+      fixedAs: cardBill ? 'card_payment' : null,
       merchantKey: merchantKey(description),
       methodKey: `${method}|${currency}`,
       categoryKey: `${flow}|${major}/${minor}`,
@@ -278,10 +303,48 @@ export function parseBanksalad(sheets: Sheet[]): BsFile {
   return {
     sheetName: sheet.name,
     rows,
+    pairs: findOwnTransfers(rows),
+    cardPaymentsFixed: rows.filter((r) => r.fixedAs).length,
     methods: [...methods.values()].sort((a, b) => b.count - a.count),
     categories: [...categories.values()].sort((a, b) => b.count - a.count),
     period: dates.length ? { start: dates[0]!, end: dates[dates.length - 1]! } : null,
     expenseNegative,
     errors,
   };
+}
+
+const OWN_HINT = /이체|송금|본인|내\s*계좌|자동\s*이체|저축|적금|예금|세이프박스|모으기|파킹|충전|환전|입금|출금/;
+const dayGap = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
+
+/**
+ * 한 계좌의 출금(지출)과 다른 계좌의 입금(수입)이 같은 통화·같은 금액·하루 안이면 내 계좌 사이 이동 후보
+ * 단서(이체·송금·저축 등, 받는 쪽이 카드·예적금·증권)가 있으면 hint
+ */
+export function findOwnTransfers(rows: BsRow[]): BsPair[] {
+  const outs = rows.filter((r) => r.type === 'expense' && r.kind === 'normal' && r.amount < 0);
+  const ins = rows.filter((r) => r.type === 'income' && r.amount > 0);
+  const text = (r: BsRow) => `${r.major} ${r.minor} ${r.description} ${r.memo}`;
+  const cands: BsPair[] = [];
+  for (const o of outs) {
+    for (const i of ins) {
+      if (i.methodKey === o.methodKey || i.currency !== o.currency || -o.amount !== i.amount) continue;
+      const gap = dayGap(o.postedOn, i.postedOn);
+      if (gap > 1) continue;
+      const inKind = guessAccountKind(i.method);
+      const toCard = inKind === 'credit_card' || inKind === 'debit_card';
+      const hint =
+        OWN_HINT.test(text(o)) || OWN_HINT.test(text(i)) || TRANSFER_HINT.test(text(o)) || TRANSFER_HINT.test(text(i)) || toCard || ['savings', 'brokerage'].includes(inKind);
+      cands.push({ outLine: o.line, inLine: i.line, amount: i.amount, currency: i.currency, dayGap: gap, hint, kind: toCard ? 'card_payment' : 'between_accounts' });
+    }
+  }
+  cands.sort((a, b) => Number(b.hint) - Number(a.hint) || a.dayGap - b.dayGap);
+  const used = new Set<number>();
+  const out: BsPair[] = [];
+  for (const c of cands) {
+    if (used.has(c.outLine) || used.has(c.inLine)) continue;
+    used.add(c.outLine);
+    used.add(c.inLine);
+    out.push(c);
+  }
+  return out.sort((a, b) => a.outLine - b.outLine);
 }

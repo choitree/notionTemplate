@@ -6,7 +6,7 @@ import { parseBanksalad, type BsMethod } from '../domain/importer/banksalad';
 import { PasswordRequiredError, WrongPasswordError } from '../domain/importer/officeCrypto';
 import { readFileBytes } from '../domain/importer/xlsx';
 import { addTo, formatMoney, toMinor, type CurrencyTotals } from '../domain/money';
-import { executeBanksalad, planBanksalad, type AccountChoice, type BsChoices, type BsPlan } from '../services/banksalad';
+import { acceptedPairs, executeBanksalad, planBanksalad, type AccountChoice, type BsChoices, type BsPlan } from '../services/banksalad';
 
 const KINDS: AccountKind[] = ['credit_card', 'debit_card', 'checking', 'savings', 'cash', 'brokerage', 'loan'];
 
@@ -18,6 +18,7 @@ const initialChoices = (plan: BsPlan): BsChoices => ({
     }),
   ),
   categoryFor: {},
+  acceptPairs: plan.file.pairs.flatMap((p, i) => (p.hint ? [i] : [])),
 });
 
 /** 파일 한 개에 여러 계좌·카드가 섞인 뱅크샐러드 내보내기 가져오기 */
@@ -134,15 +135,19 @@ function Preview({ plan, choices, setChoices, onCommit, onCancel }: { plan: BsPl
     let count = 0;
     let transfers = 0;
     const keys = new Set(file.methods.filter(included).map((m) => m.key));
+    const paired = new Set(acceptedPairs(plan, choices).flatMap((p) => [p.outLine, p.inLine]));
     for (const r of file.rows) {
       if (!keys.has(r.methodKey)) continue;
       count++;
-      if (r.type === 'transfer') transfers++;
+      if (r.type === 'transfer' || paired.has(r.line)) transfers++;
       else addTo(r.type === 'income' ? income : spend, r.currency, toMinor(r.amount, r.currency));
     }
     return { count, spend, income, transfers };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [file, choices.accountFor]);
+  }, [file, choices.accountFor, choices.acceptPairs]);
+  const byLine = useMemo(() => new Map(file.rows.map((r) => [r.line, r])), [file]);
+  const pairOn = (i: number) => (choices.acceptPairs ?? []).includes(i);
+  const togglePair = (i: number, on: boolean) => setChoices({ ...choices, acceptPairs: on ? [...(choices.acceptPairs ?? []), i] : (choices.acceptPairs ?? []).filter((x) => x !== i) });
 
   const setAccount = (key: string, v: AccountChoice) => setChoices({ ...choices, accountFor: { ...choices.accountFor, [key]: v } });
   const primary = file.methods[0]?.currency;
@@ -181,6 +186,62 @@ function Preview({ plan, choices, setChoices, onCommit, onCancel }: { plan: BsPl
           </div>
         </div>
       </div>
+
+      {file.cardPaymentsFixed > 0 && (
+        <div className="notice" style={{ marginBottom: 12 }}>
+          은행 계좌에서 빠져나간 카드 대금 {file.cardPaymentsFixed}건이 뱅크샐러드에는 지출로 적혀 있어 이체로 바꿨습니다. 카드로 쓴 금액이 이미 지출로 잡혀 있어서, 그대로 두면 두 번 셉니다.
+        </div>
+      )}
+      {file.pairs.length > 0 && (
+        <>
+          <h2 style={{ fontSize: 14 }}>
+            내 계좌 사이 이동으로 보이는 거래 <span className="muted small">{file.pairs.length}쌍</span>
+          </h2>
+          <p className="hint">
+            뱅크샐러드는 출금을 지출, 입금을 수입으로 따로 적었지만 내 계좌끼리 옮긴 돈이라 자산은 그대로입니다. 체크한 쌍은 이체로 묶어 지출·수입 합계에서 뺍니다. “이체·송금·저축” 같은 단서가 있는 쌍은 미리 체크했습니다
+          </p>
+          <div className="table-wrap" style={{ marginBottom: 16 }}>
+            <table className="small">
+              <thead>
+                <tr>
+                  <th />
+                  <th>날짜</th>
+                  <th>보낸 계좌</th>
+                  <th>받은 계좌</th>
+                  <th className="r">금액</th>
+                </tr>
+              </thead>
+              <tbody>
+                {file.pairs.map((p, i) => {
+                  const o = byLine.get(p.outLine)!;
+                  const n = byLine.get(p.inLine)!;
+                  return (
+                    <tr key={`${p.outLine}-${p.inLine}`}>
+                      <td>
+                        <input type="checkbox" aria-label={`${o.method} → ${n.method} 이체로 처리`} checked={pairOn(i)} onChange={(e) => togglePair(i, e.target.checked)} />
+                      </td>
+                      <td>{o.postedOn === n.postedOn ? o.postedOn : `${o.postedOn} / ${n.postedOn.slice(5)}`}</td>
+                      <td className="wrap">
+                        {o.method}
+                        <div className="muted">
+                          {o.description} · 뱅크샐러드: 지출 {[o.major, o.minor].filter(Boolean).join(' › ')}
+                        </div>
+                      </td>
+                      <td className="wrap">
+                        {n.method}
+                        <div className="muted">
+                          {n.description} · 뱅크샐러드: 수입 {[n.major, n.minor].filter(Boolean).join(' › ')}
+                        </div>
+                      </td>
+                      <td className="r">{formatMoney(toMinor(p.amount, p.currency), p.currency)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
 
       <h2 style={{ fontSize: 14 }}>결제수단 → 내 계좌</h2>
       <p className="hint">이름이 같은 계좌는 미리 골라 두었습니다. 없으면 새 계좌로 만듭니다</p>

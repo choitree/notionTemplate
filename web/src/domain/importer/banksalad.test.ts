@@ -5,6 +5,7 @@ import { MemoryRepo } from '../../data/memoryRepo';
 import type { Account, Workspace } from '../../data/types';
 import { executeBanksalad, planBanksalad, suggestAccount, type BsChoices } from '../../services/banksalad';
 import { categoryFromDescription, guessAccountKind, parseBanksalad, suggestCategory } from './banksalad';
+import { acceptedPairs } from '../../services/banksalad';
 import { decryptOffice, isEncryptedOffice, PasswordRequiredError, WrongPasswordError } from './officeCrypto';
 import { readFileBytes, readXlsxSheets, type Sheet } from './xlsx';
 
@@ -186,5 +187,75 @@ describe('뱅크샐러드 가져오기 (메모리 저장소)', () => {
     expect(suggestAccount({ method: 'KB국민 직장인통장', currency: 'KRW' }, [acc('KB국민'), acc('신한')])).toBe('KB국민');
     expect(suggestAccount({ method: 'KB국민 직장인통장', currency: 'KRW' }, [acc('KB국민', 'USD')])).toBeNull();
     expect(suggestAccount({ method: '현대카드 1234', currency: 'KRW' }, [acc('현대 M', 'KRW', '1234'), acc('현대 X', 'KRW', '9999')])).toBe('현대 M');
+  });
+});
+
+describe('내 계좌 사이 이동 보정', () => {
+  const sheet: Sheet = {
+    name: '가계부 내역',
+    rows: [
+      ['날짜', '타입', '대분류', '소분류', '내용', '금액', '화폐', '결제수단', '메모'],
+      ['2026-11-01', '지출', '이체', '계좌이체', '카카오뱅크로 보냄', '-300000', 'KRW', 'KB국민 직장인통장', ''],
+      ['2026-11-01', '수입', '이체', '계좌이체', '최OO', '300000', 'KRW', '카카오뱅크 입출금', ''],
+      ['2026-11-03', '지출', '쇼핑', '중고', '중고거래', '-50000', 'KRW', '현금', ''],
+      ['2026-11-04', '수입', '기타수입', '', '당근 판매', '50000', 'KRW', 'KB국민 직장인통장', ''],
+      ['2026-11-10', '지출', '금융', '카드대금', '신한카드', '-120000', 'KRW', 'KB국민 직장인통장', ''],
+      ['2026-11-11', '지출', '식비', '장보기', '이마트', '-120000', 'KRW', '신한카드 Deep Dream', ''],
+      ['2026-11-12', '지출', '식비', '장보기', '홈플러스', '-80000', 'KRW', '신한카드 Deep Dream', ''],
+      ['2026-11-25', '수입', '급여', '월급', '(주)회사', '4000000', 'KRW', 'KB국민 직장인통장', ''],
+    ],
+  };
+  const file = parseBanksalad([sheet]);
+
+  it('지출↔수입으로 따로 적힌 같은 금액을 짝으로 찾고, 단서가 있는 것만 기본 선택', () => {
+    expect(file.pairs.map((p) => [p.outLine, p.inLine, p.amount, p.hint, p.kind])).toEqual([
+      [2, 3, 300000, true, 'between_accounts'],
+      [4, 5, 50000, false, 'between_accounts'],
+    ]);
+  });
+
+  it('은행 계좌의 카드 대금 “지출”은 이체로 바꿈 (카드 사용액과 이중 집계 방지)', () => {
+    expect(file.cardPaymentsFixed).toBe(1);
+    const bill = file.rows.find((r) => r.description === '신한카드')!;
+    expect([bill.type, bill.transferKind, bill.fixedAs]).toEqual(['transfer', 'card_payment', 'card_payment']);
+    // 카드 계좌 안의 구매는 그대로
+    expect(file.rows.find((r) => r.description === '이마트')!.type).toBe('expense');
+  });
+
+  it('가져오면 선택한 쌍은 이체로 묶여 합계에서 빠지고, 고르지 않은 쌍은 지출·수입으로 남음', async () => {
+    const repo = new MemoryRepo();
+    const ws = await repo.createWorkspace({ name: '시험', kind: 'personal', base_currency: 'KRW', country: 'KR', time_zone: 'Asia/Seoul' });
+    const plan = await planBanksalad(repo, ws, 'b.xlsx', file);
+    expect(acceptedPairs(plan, { accountFor: {}, categoryFor: {} }).length).toBe(1);
+    const accountFor = Object.fromEntries(file.methods.map((m) => [m.key, { create: { name: m.method, kind: m.kindGuess, country: 'KR', currency: 'KRW' } }]));
+    const res = await executeBanksalad(repo, plan, { accountFor, categoryFor: {} });
+    expect(res.linked).toBe(1);
+    const totals = (await repo.monthlyTotals(ws.id, '2026-11-01', '2026-11-01')).filter((r) => r.currency === 'KRW');
+    // 지출: 중고거래 5만 + 이마트 12만 + 홈플러스 8만, 수입: 당근 5만 + 급여 400만 (30만 이동, 카드 대금 12만은 제외)
+    expect(totals.reduce((a, r) => a + r.amount_minor, 0)).toBe(-50000 - 120000 - 80000 + 50000 + 4000000);
+    const txs = await repo.listTransactions(ws.id);
+    const moved = txs.filter((t) => Math.abs(t.amount_minor) === 300000);
+    expect(moved.every((t) => t.kind === 'transfer' && t.transfer?.partner_id)).toBe(true);
+    const bill = txs.find((t) => t.description === '신한카드')!;
+    expect(bill.transfer).toMatchObject({ kind: 'card_payment', partner_id: null });
+  });
+
+  it('직접 고르면 단서 없는 쌍도 이체로', async () => {
+    const repo = new MemoryRepo();
+    const ws = await repo.createWorkspace({ name: '시험', kind: 'personal', base_currency: 'KRW', country: 'KR', time_zone: 'Asia/Seoul' });
+    const plan = await planBanksalad(repo, ws, 'b.xlsx', file);
+    const accountFor = Object.fromEntries(file.methods.map((m) => [m.key, { create: { name: m.method, kind: m.kindGuess, country: 'KR', currency: 'KRW' } }]));
+    const res = await executeBanksalad(repo, plan, { accountFor, categoryFor: {}, acceptPairs: [0, 1] });
+    expect(res.linked).toBe(2);
+  });
+
+  it('거래 화면에서 일반 거래를 이체로 표시하면 합계에서 빠짐', async () => {
+    const repo = new MemoryRepo();
+    const ws = await repo.createWorkspace({ name: '시험', kind: 'personal', base_currency: 'KRW', country: 'KR', time_zone: 'Asia/Seoul' });
+    const acc = await repo.saveAccount({ workspace_id: ws.id, name: 'KB', kind: 'checking', institution: null, country: 'KR', currency: 'KRW', last4: null });
+    const id = await repo.saveTransaction({ account_id: acc.id, posted_on: '2026-11-05', amount_minor: -200000, description: '토스로 보냄' });
+    await repo.linkTransfer(id, null, 'between_accounts');
+    const totals = await repo.monthlyTotals(ws.id, '2026-11-01', '2026-11-01');
+    expect(totals.reduce((a, r) => a + r.amount_minor, 0)).toBe(0);
   });
 });

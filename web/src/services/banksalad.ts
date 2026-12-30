@@ -34,7 +34,13 @@ export interface BsChoices {
   /** 뱅크샐러드 분류 키 → 내 카테고리 이름 */
   categoryFor: Record<string, string>;
   includeDuplicates?: boolean;
+  /** file.pairs 중 내 계좌 이체로 처리할 쌍 (인덱스). 생략하면 단서가 있는 쌍만 */
+  acceptPairs?: number[];
 }
+
+/** 선택한 쌍 */
+export const acceptedPairs = (plan: BsPlan, choices: BsChoices) =>
+  (choices.acceptPairs ?? plan.file.pairs.flatMap((p, i) => (p.hint ? [i] : []))).map((i) => plan.file.pairs[i]).filter((p): p is NonNullable<typeof p> => !!p);
 
 export interface BsResult {
   imports: number;
@@ -102,6 +108,14 @@ export async function executeBanksalad(repo: Repo, plan: BsPlan, choices: BsChoi
   const importIds: string[] = [];
   const accountOf = new Map<string, Account>();
   const merchantVotes = new Map<string, Map<string, number>>();
+  const pairs = acceptedPairs(plan, choices);
+  const pairKind = new Map<number, 'card_payment' | 'between_accounts' | 'fx_exchange'>();
+  for (const p of pairs) {
+    pairKind.set(p.outLine, p.kind);
+    pairKind.set(p.inLine, p.kind);
+  }
+  /** 행 번호 → 저장된 가져오기 id (짝 연결에 씀) */
+  const importOfLine = new Map<number, string>();
 
   for (const m of plan.file.methods) {
     const choice = choices.accountFor[m.key];
@@ -149,8 +163,8 @@ export async function executeBanksalad(repo: Repo, plan: BsPlan, choices: BsChoi
         import_row: r.line,
         dedupe_key,
       };
-      if (r.type === 'transfer') {
-        commit.push({ ...base, transfer_kind: r.transferKind ?? 'between_accounts' });
+      if (r.type === 'transfer' || pairKind.has(r.line)) {
+        commit.push({ ...base, transfer_kind: pairKind.get(r.line) ?? r.transferKind ?? 'between_accounts' });
         continue;
       }
       const flow = r.type === 'income' ? 'income' : 'expense';
@@ -177,6 +191,7 @@ export async function executeBanksalad(repo: Repo, plan: BsPlan, choices: BsChoi
       duplicates,
     });
     importIds.push(id);
+    for (const c of commit) if (c.import_row != null) importOfLine.set(c.import_row, id);
     result.imports++;
     result.committed += commit.length;
   }
@@ -184,6 +199,21 @@ export async function executeBanksalad(repo: Repo, plan: BsPlan, choices: BsChoi
   // 이체끼리 짝짓기: 이번에 들어간 한쪽 이체 ↔ 같은 파일의 다른 결제수단, 또는 이미 있던 한쪽 이체
   if (importIds.length && plan.file.period) {
     onProgress?.('계좌 사이 이체를 짝짓는 중…');
+    // 1) 미리보기에서 고른 쌍은 그대로 연결
+    const byImport = new Map<string, Map<number, string>>();
+    const txIdOf = async (line: number) => {
+      const imp = importOfLine.get(line);
+      if (!imp) return null;
+      if (!byImport.has(imp)) byImport.set(imp, new Map((await repo.listTransactions(ws.id, { importId: imp })).map((t) => [t.import_row ?? -1, t.id])));
+      return byImport.get(imp)!.get(line) ?? null;
+    };
+    for (const p of pairs) {
+      const [outId, inId] = [await txIdOf(p.outLine), await txIdOf(p.inLine)];
+      if (!outId || !inId) continue;
+      await repo.linkTransfer(outId, inId, p.kind);
+      result.linked++;
+    }
+    // 2) 나머지 한쪽 이체는 금액·날짜로 짝찾기
     const shift = (d: string, n: number) => new Date(Date.parse(d) + n * 86400000).toISOString().slice(0, 10);
     const all = await repo.listTransactions(ws.id, { from: shift(plan.file.period.start, -5), to: shift(plan.file.period.end, 5) });
     const accounts = await repo.listAccounts(ws.id);
@@ -204,11 +234,9 @@ export async function executeBanksalad(repo: Repo, plan: BsPlan, choices: BsChoi
     });
     const fresh = open.filter((t) => t.import_id && batch.has(t.import_id)).map(toLite);
     const older = open.filter((t) => !(t.import_id && batch.has(t.import_id))).map(toLite);
-    const freshRefs = new Set(fresh.map((f) => f.ref));
     for (const mt of findTransferMatches(fresh, older)) {
-      const bothFresh = freshRefs.has(mt.outRef) && freshRefs.has(mt.inRef);
-      // 둘 다 이 파일에서 이체로 표시된 것: 날짜가 하루 이내면 확정. 기존 거래와는 확실한 것만
-      if (!(mt.confidence === 'high' || (bothFresh && mt.dayGap <= 1))) continue;
+      // 양쪽 모두 이미 이체로 표시된 거래라 금액이 같고 하루 안이면 확정 (환전은 단서가 확실할 때만)
+      if (!(mt.confidence === 'high' || (mt.kind !== 'fx_exchange' && mt.dayGap <= 1))) continue;
       await repo.linkTransfer(mt.outRef, mt.inRef, mt.kind, mt.fxRate);
       result.linked++;
     }
