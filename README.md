@@ -1,5 +1,73 @@
 # 가계부 캘린더
 
+돈·시간·활동을 한곳에서 관리하고, 과거 같은 시기와 비교해 지금이 정상인지 알려주는 서비스입니다. 한국과 미국을 오가며 생활하는 사용자를 기준으로 두 나라의 카드·계좌·통화를 함께 다룹니다.
+
+이 저장소에는 두 버전이 있습니다.
+
+| 버전 | 위치 | 상태 |
+|---|---|---|
+| **새 버전 (1단계)** | [`web/`](web/) · 배포: `/app/` | 워크스페이스·계좌·통화별 저장, 카드사·은행 파일 가져오기, 이체 매칭. React + TypeScript + Supabase |
+| 프로토타입 | 저장소 루트 (`index.html`, `js/`) · 배포: `/` | 대시보드·캘린더·여행 검색 등 전체 기능 시연. 새 버전이 기능을 따라잡으면 정리 |
+
+설계 문서: 「가계부 캘린더 서비스 설계: 한국·미국 통합과 데이터 모델」
+
+## 새 버전 (web/, 1단계)
+
+**들어간 것**
+
+- **워크스페이스:** 개인 생활·가족·사업체를 나눠 관리. 데이터와 권한은 워크스페이스 단위 (행 수준 보안)
+- **계좌·카드:** 나라·통화가 고정된 계좌. 거래는 실제로 빠져나간 계좌의 통화와 금액 그대로 저장 (최소 단위 정수)
+- **통화별 표시:** 합계를 `₩3,240,000 · $2,180.50`처럼 나란히 보여주고 하나로 환산하지 않음
+- **가져오기:** 계좌를 고르고 CSV·엑셀 파일을 올리면 미리보기 → 확정. American Express·Chase·Capital One·Citi·Discover·Apple Card·Bank of America·Wells Fargo·국내 카드사·은행 형식. 중복 건너뜀, 가맹점별 카테고리 학습, 가져오기 단위 되돌리기
+- **해외 결제:** 국내 카드의 해외이용금액은 청구서 통화(예: ¥3,000)로 함께 보관 → 3개년 판정은 청구서 통화로 비교해 환율 변동이 경고로 잡히지 않음
+- **이체:** 카드 대금 납부·카드 대금 출금·계좌 간 이동·환전을 이체로 묶어 지출·수입에서 뺌. 상대 계좌 파일을 나중에 가져오면 짝을 찾아 제안
+- **배분:** 거래 하나를 여러 카테고리·활동으로 나눔 (예: 코스트코 = 식비 + 생활용품)
+- **개요:** 이번 달 통화별 지출·수입, 카테고리 × 통화 표, 통화별 12개월 그래프, 고정비 3개년 점검
+- **예전 데이터 이전:** 프로토타입의 JSON 백업을 그대로 가져옴 (여행·일정 → 활동)
+
+**아직 없는 것 (2단계 이후):** 캘린더 화면, 활동(여행·자동차·부동산) 관리 화면, 반복 일정·납부 기한, 세무 일정 템플릿, 문서 첨부, 세무사 공유
+
+### 설정 (Supabase)
+
+1. Supabase 대시보드 → **SQL Editor**에 [`supabase/migrations/20261230000001_core.sql`](supabase/migrations/20261230000001_core.sql)을 붙여넣고 실행합니다. (프로토타입용 [`supabase/schema.sql`](supabase/schema.sql)과 함께 있어도 됩니다.)
+2. **Authentication → URL Configuration**의 Redirect URLs에 `https://choitree.github.io/notionTemplate/app/`을 추가합니다.
+3. **Project Settings → API**의 Project URL과 anon 키를 [`js/config.js`](js/config.js)에 넣습니다. 배포할 때 새 앱(`/app/config.js`)에도 같은 값이 복사됩니다. anon 키는 공개되는 키이고, service_role 키는 절대 넣지 마세요.
+
+설정이 없으면 새 앱은 **데모 모드**(이 브라우저에만 저장)로 열립니다.
+
+### 개발
+
+```bash
+cd web
+npm install
+npm run dev        # http://localhost:5173 (설정이 없으면 데모 모드)
+npm test           # 도메인·가져오기·저장소 계약 테스트 (메모리 저장소)
+npm run build      # 타입 검사 + 빌드 → web/dist
+```
+
+데이터베이스 테스트 (PostgreSQL 16 필요):
+
+```bash
+bash supabase/tests/run.sh                      # 마이그레이션 + 행 수준 보안·제약 테스트
+cd web && npm run test:db                       # PostgREST(Supabase와 같은 API)로 저장소 계약 테스트
+                                                # PostgREST 바이너리 필요: POSTGREST_BIN=/path/to/postgrest
+```
+
+**구조**
+
+```
+supabase/migrations/      스키마·RLS·RPC (commit_import, link_transfer, revert_import, save_transaction …)
+supabase/tests/           로컬 PostgreSQL·PostgREST 테스트 도구
+web/src/domain/           금액(최소 단위), 가져오기(형식 판별·정규화·분류), 이체 매칭, 3개년 판정 — 순수 함수
+web/src/data/             저장소 인터페이스, Supabase 구현, 메모리 구현(데모·테스트), 계약 테스트
+web/src/services/         가져오기 흐름, 예전 데이터 이전
+web/src/pages/            화면
+```
+
+---
+
+# 프로토타입
+
 가계부와 캘린더를 합친 개인용 웹앱입니다. 설치 없이 `index.html`을 브라우저로 열면 바로 쓸 수 있습니다.
 
 - **로그인 없이**: 데이터는 그 브라우저(localStorage)에만 저장되며, CSV·JSON으로 백업할 수 있습니다.
