@@ -283,6 +283,18 @@ function TxModal({
     }
   };
 
+  const markTransfer = async () => {
+    if (!tx) return;
+    try {
+      await repo.linkTransfer(tx.id, null, 'between_accounts');
+      toast('이체로 표시했습니다. 지출·수입 합계에서 빠지고, 상대 계좌의 거래를 가져오면 짝을 찾아 줍니다.');
+      bump();
+      onClose();
+    } catch (err) {
+      error(err);
+    }
+  };
+
   if (isTransfer) {
     return (
       <Modal title="이체" onClose={onClose}>
@@ -406,7 +418,18 @@ function TxModal({
         </label>
       </form>
       <div className="modal-foot">
-        <div>{tx && <button className="btn danger" onClick={remove}>삭제</button>}</div>
+        <div className="row">
+          {tx && (
+            <button className="btn danger" onClick={remove}>
+              삭제
+            </button>
+          )}
+          {tx && (
+            <button className="btn" onClick={markTransfer} title="내 다른 계좌로 옮긴 돈이면 지출·수입 합계에서 뺍니다">
+              내 계좌 이체로 표시
+            </button>
+          )}
+        </div>
         <div className="row">
           <button className="btn" onClick={onClose}>
             취소

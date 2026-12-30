@@ -3,9 +3,12 @@ import { go, useApp, useLoad, useRoute } from '../app/state';
 import { Totals, TRANSFER_LABEL } from '../components/ui';
 import type { Account, Activity, ImportRecord } from '../data/types';
 import { analyzeFile } from '../domain/importer/analyze';
+import { looksLikeBanksalad } from '../domain/importer/banksalad';
+import { PasswordRequiredError, WrongPasswordError } from '../domain/importer/officeCrypto';
 import { readFileBytes } from '../domain/importer/xlsx';
 import { formatMoney, type CurrencyTotals } from '../domain/money';
 import { executeImport, planImport, rowsToCommit, type ImportChoices, type ImportPlan } from '../services/imports';
+import { BanksaladImport } from './ImportBanksalad';
 
 const SOURCE_LABEL: Record<string, string> = { 'rule-user': '내가 고른 분류', 'rule-learned': '전에 쓴 분류', merchant: '가맹점 이름', issuer: '카드사 분류', none: '미분류' };
 
@@ -13,6 +16,7 @@ export function ImportPage() {
   const { repo, workspace, error, toast, bump } = useApp();
   const ws = workspace!;
   const { params } = useRoute();
+  const source = params.get('source') === 'banksalad' ? 'banksalad' : 'files';
   const [accounts] = useLoad(() => repo.listAccounts(ws.id), [ws.id], [] as Account[]);
   const [activities] = useLoad(() => repo.listActivities(ws.id), [ws.id], [] as Activity[]);
   const [imports, , reloadImports] = useLoad(() => repo.listImports(ws.id), [ws.id], [] as ImportRecord[]);
@@ -20,16 +24,37 @@ export function ImportPage() {
   const [plan, setPlan] = useState<ImportPlan | null>(null);
   const [choices, setChoices] = useState<ImportChoices>({ categoryByGroup: {}, acceptMatches: [] });
   const [busy, setBusy] = useState(false);
+  const [locked, setLocked] = useState<{ name: string; bytes: Uint8Array } | null>(null);
+  const [password, setPassword] = useState('');
   const account = accounts.find((a) => a.id === accountId) ?? null;
 
   const onFile = async (file: File | undefined) => {
-    if (!file || !account) return;
+    if (!file) return;
+    await openFile(file.name, new Uint8Array(await file.arrayBuffer()));
+  };
+
+  const openFile = async (name: string, bytes: Uint8Array, pw?: string) => {
+    if (!account) return;
     setBusy(true);
     setPlan(null);
     try {
-      const read = readFileBytes(await file.arrayBuffer());
+      let read;
+      try {
+        read = readFileBytes(bytes, { password: pw });
+      } catch (e) {
+        if (e instanceof PasswordRequiredError) {
+          setLocked({ name, bytes });
+          return;
+        }
+        throw e instanceof WrongPasswordError ? new Error('파일 암호가 맞지 않습니다.') : e;
+      }
+      setLocked(null);
+      setPassword('');
+      if (read.sheets && looksLikeBanksalad(read.sheets)) {
+        throw new Error('뱅크샐러드에서 내보낸 파일입니다. 위의 “뱅크샐러드” 탭에서 올리면 결제수단별로 나눠 가져옵니다.');
+      }
       const analysis = analyzeFile(read.rows ?? read.text ?? '');
-      const p = await planImport(repo, account, file.name, analysis);
+      const p = await planImport(repo, account, name, analysis);
       setPlan(p);
       setChoices({
         categoryByGroup: {},
@@ -80,9 +105,21 @@ export function ImportPage() {
       <div className="page-head">
         <div>
           <h1>거래 내역 가져오기</h1>
-          <div className="sub">카드사·은행에서 받은 CSV·엑셀(.xlsx) 파일을 계좌별로 가져옵니다</div>
+          <div className="sub">{source === 'banksalad' ? '뱅크샐러드가 모아 둔 여러 은행·카드 내역을 한 번에 가져옵니다' : '카드사·은행에서 받은 CSV·엑셀(.xlsx) 파일을 계좌별로 가져옵니다'}</div>
+        </div>
+        <div className="seg" role="tablist" aria-label="가져올 파일 종류">
+          <button role="tab" aria-selected={source === 'files'} className={source === 'files' ? 'on' : ''} onClick={() => go('import')}>
+            카드사·은행 파일
+          </button>
+          <button role="tab" aria-selected={source === 'banksalad'} className={source === 'banksalad' ? 'on' : ''} onClick={() => go('import', { source: 'banksalad' })}>
+            뱅크샐러드
+          </button>
         </div>
       </div>
+      {source === 'banksalad' ? (
+        <BanksaladImport onDone={reloadImports} />
+      ) : (
+      <>
       <div className="card">
         <div className="form">
           <div className="two">
@@ -108,6 +145,23 @@ export function ImportPage() {
               <input type="file" accept=".csv,.tsv,.txt,.xlsx,.xls" disabled={!account || busy} onChange={(e) => onFile(e.target.files?.[0])} />
             </label>
           </div>
+          {locked && (
+            <form
+              className="row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                openFile(locked.name, locked.bytes, password);
+              }}
+            >
+              <label className="field" style={{ flex: 1 }}>
+                암호가 걸린 엑셀 파일입니다. 파일 암호
+                <input type="password" autoComplete="off" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} />
+              </label>
+              <button className="btn primary" disabled={!password || busy} style={{ alignSelf: 'flex-end' }}>
+                열기
+              </button>
+            </form>
+          )}
           {!accounts.length && (
             <div className="notice">
               먼저 <a href="#/accounts">계좌를 추가</a>하세요.
@@ -123,6 +177,8 @@ export function ImportPage() {
 
       {busy && !plan && <div className="card mt empty">파일을 읽는 중…</div>}
       {plan && <Preview plan={plan} choices={choices} setChoices={setChoices} onCommit={commit} onCancel={() => setPlan(null)} busy={busy} />}
+      </>
+      )}
 
       <div className="card mt">
         <h2>가져오기 기록</h2>
