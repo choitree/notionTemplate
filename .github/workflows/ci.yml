@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - name: Type check and build
+        run: npm run build
+      - name: Unit and contract tests (in-memory)
+        run: npm test
+
+  database:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Start PostgreSQL
+        run: sudo systemctl start postgresql.service
+      - name: Migration and row-level security tests
+        run: sudo bash supabase/tests/run.sh
+      - name: Install PostgREST
+        run: |
+          curl -sSL https://github.com/PostgREST/postgrest/releases/download/v12.2.12/postgrest-v12.2.12-linux-static-x86-64.tar.xz | tar -xJ -C /usr/local/bin
+          postgrest --version
+      - run: npm ci
+        working-directory: web
+      - name: Contract tests against PostgREST (same API as Supabase)
+        working-directory: web
+        run: sudo -E env "PATH=$PATH" bash ../supabase/tests/start-local-api.sh -- npx vitest run src/data
+
+  legacy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test tests/*.test.js

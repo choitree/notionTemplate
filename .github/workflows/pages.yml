@@ -24,13 +24,27 @@ jobs:
         with:
           node-version: 22
 
-      - name: Run tests
+      - name: Run tests (prototype)
         run: node --test tests/*.test.js
+
+      - name: Build new app (web/)
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
 
       - name: Collect site files
         run: |
           mkdir -p _site
           cp -r index.html css js _site/
+          # 새 앱은 /app/ 아래. 로그인 설정은 기존 js/config.js 값을 그대로 씀
+          cp -r web/dist _site/app
+          node -e "
+            const fs = require('fs');
+            const src = fs.readFileSync('js/config.js', 'utf8');
+            fs.writeFileSync('_site/app/config.js', src);
+          "
           touch _site/.nojekyll
 
       - uses: actions/configure-pages@v5
