@@ -31,7 +31,7 @@
 
 1. Supabase 대시보드 → **SQL Editor**에 [`supabase/migrations/20261230000001_core.sql`](supabase/migrations/20261230000001_core.sql)을 붙여넣고 실행합니다. (프로토타입용 [`supabase/schema.sql`](supabase/schema.sql)과 함께 있어도 됩니다.)
 2. **Authentication → URL Configuration**의 Redirect URLs에 `https://choitree.github.io/notionTemplate/app/`을 추가합니다.
-3. **Project Settings → API**의 Project URL과 anon 키를 [`js/config.js`](js/config.js)에 넣습니다. 배포할 때 새 앱(`/app/config.js`)에도 같은 값이 복사됩니다. anon 키는 공개되는 키이고, service_role 키는 절대 넣지 마세요.
+3. Project URL과 publishable(anon) 키를 [`web/public/config.js`](web/public/config.js)에 넣습니다 (지금 설정됨). 공개되는 키이고, service_role 키·데이터베이스 비밀번호는 절대 넣지 마세요. 프로토타입의 `js/config.js`는 비워 두어 프로토타입은 브라우저 저장 방식으로 동작합니다.
 
 설정이 없으면 새 앱은 **데모 모드**(이 브라우저에만 저장)로 열립니다.
 

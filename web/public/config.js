@@ -5,6 +5,6 @@
  * 비워두면 "데모 모드"로 이 브라우저에만 저장합니다.
  */
 window.GAGYEBU_CONFIG = {
-  supabaseUrl: '',
-  supabaseAnonKey: '',
+  supabaseUrl: 'https://dnngeuukdtqnitjyxyln.supabase.co',
+  supabaseAnonKey: 'sb_publishable_8psgns7e7kBCg2RhFl60mw_CShk0lvU',
 };
