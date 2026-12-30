@@ -22,8 +22,9 @@ cleanup() {
   as_pg dropdb --if-exists "$DB" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
-as_pg "${PSQL[@]}" -d "$DB" -f "$DIR/auth_stub.sql"
-for f in "$DIR"/../migrations/*.sql; do as_pg "${PSQL[@]}" -d "$DB" -f "$f"; done
+as_pg "${PSQL[@]}" -d "$DB" < "$DIR/auth_stub.sql"
+# SQL은 표준 입력으로 넘김: postgres 사용자가 저장소 폴더를 읽을 수 없어도 됨 (CI 러너의 홈 폴더 등)
+for f in "$DIR"/../migrations/*.sql; do as_pg "${PSQL[@]}" -d "$DB" < "$f"; done
 as_pg "${PSQL[@]}" -d "$DB" <<SQL
 do \$\$ begin
   if not exists (select 1 from pg_roles where rolname = 'authenticator') then

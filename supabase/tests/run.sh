@@ -8,7 +8,8 @@ PSQL=(psql -v ON_ERROR_STOP=1 -q -X)
 as_pg() { if [ "$(id -un)" = postgres ]; then "$@"; else su postgres -c "$(printf '%q ' "$@")"; fi; }
 as_pg createdb "$DB"
 trap 'as_pg dropdb --if-exists "$DB"' EXIT
-as_pg "${PSQL[@]}" -d "$DB" -f "$DIR/auth_stub.sql"
-for f in "$DIR"/../migrations/*.sql; do as_pg "${PSQL[@]}" -d "$DB" -f "$f"; done
-as_pg "${PSQL[@]}" -d "$DB" -f "$DIR/rls_test.sql"
+as_pg "${PSQL[@]}" -d "$DB" < "$DIR/auth_stub.sql"
+# SQL은 표준 입력으로 넘김: postgres 사용자가 저장소 폴더를 읽을 수 없어도 됨 (CI 러너의 홈 폴더 등)
+for f in "$DIR"/../migrations/*.sql; do as_pg "${PSQL[@]}" -d "$DB" < "$f"; done
+as_pg "${PSQL[@]}" -d "$DB" < "$DIR/rls_test.sql"
 echo "supabase tests passed"
