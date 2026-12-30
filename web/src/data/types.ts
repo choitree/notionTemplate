@@ -136,7 +136,7 @@ export interface CommitRow {
   dedupe_key: string;
   category_id?: string | null;
   activity_id?: string | null;
-  transfer_kind?: 'card_payment';
+  transfer_kind?: 'card_payment' | 'between_accounts' | 'fx_exchange';
 }
 
 export interface SaveTransactionInput {

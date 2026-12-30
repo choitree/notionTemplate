@@ -8,7 +8,9 @@ import { join } from 'node:path';
 import { PostgrestClient } from '@supabase/postgrest-js';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { analyzeFile } from '../domain/importer/analyze';
-import { readFileBytes } from '../domain/importer/xlsx';
+import { parseBanksalad } from '../domain/importer/banksalad';
+import { readFileBytes, readXlsxSheets } from '../domain/importer/xlsx';
+import { executeBanksalad, planBanksalad } from '../services/banksalad';
 import { executeImport, planImport } from '../services/imports';
 import { MemoryRepo } from './memoryRepo';
 import type { AuthApi, Repo } from './repo';
@@ -164,6 +166,25 @@ describe.each(backends)('저장소 계약: %s', (_name, make) => {
     const bal = (await repo.accountBalances(ws.id)).find((b) => b.account_id === bank.id)!;
     expect(bal.net_minor).toBe(-231000 - 1203400 - 81270 + 4500000);
     expect(bal.transaction_count).toBe(4);
+  });
+
+  it('뱅크샐러드 파일: 결제수단별 계좌 생성, 계좌 간 이체 짝짓기, 다시 가져오면 중복', async () => {
+    const bws = await repo.createWorkspace({ name: '뱅샐 시험', kind: 'personal', base_currency: 'KRW', country: 'KR', time_zone: 'Asia/Seoul' });
+    const file = parseBanksalad(readXlsxSheets(readFileSync(join(FIX, 'banksalad/banksalad.xlsx'))));
+    const choose = (plan: Awaited<ReturnType<typeof planBanksalad>>) => ({
+      accountFor: Object.fromEntries(file.methods.map((m) => [m.key, plan.suggestedAccount[m.key] ? { accountId: plan.suggestedAccount[m.key]! } : { create: { name: m.method, kind: m.kindGuess, country: 'KR', currency: m.currency } }])),
+      categoryFor: {},
+    });
+    const plan = await planBanksalad(repo, bws, 'banksalad.xlsx', file);
+    const res = await executeBanksalad(repo, plan, choose(plan));
+    expect(res).toMatchObject({ imports: 4, committed: 14, createdAccounts: 4, linked: 2 });
+    const krw = (await repo.monthlyTotals(bws.id, '2026-10-01', '2026-10-01')).filter((r) => r.currency === 'KRW');
+    expect(krw.reduce((a, r) => a + r.amount_minor, 0)).toBe(-902070 + 4500000);
+    const kinds = (await repo.listTransactions(bws.id)).filter((t) => t.transfer).map((t) => `${t.transfer!.kind}:${!!t.transfer!.partner_id}`).sort();
+    expect(kinds).toEqual(['between_accounts:true', 'between_accounts:true', 'card_payment:true', 'card_payment:true']);
+    const again = await planBanksalad(repo, bws, 'banksalad.xlsx', file);
+    expect(Object.values(again.suggestedAccount).every(Boolean)).toBe(true);
+    expect(await executeBanksalad(repo, again, choose(again))).toMatchObject({ committed: 0, duplicates: 14 });
   });
 
   it.runIf(_name !== 'memory')('다른 사용자는 이 워크스페이스를 보지도, 쓰지도 못함', async () => {

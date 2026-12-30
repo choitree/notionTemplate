@@ -12,6 +12,8 @@
     "test:db": "bash ../supabase/tests/start-local-api.sh -- vitest run src/data"
   },
   "dependencies": {
+    "@noble/ciphers": "2.5.0",
+    "@noble/hashes": "2.5.0",
     "@supabase/supabase-js": "2.118.0",
     "fflate": "0.8.2",
     "react": "19.3.1",
