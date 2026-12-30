@@ -38,13 +38,8 @@ jobs:
         run: |
           mkdir -p _site
           cp -r index.html css js _site/
-          # 새 앱은 /app/ 아래. 로그인 설정은 기존 js/config.js 값을 그대로 씀
+          # 새 앱은 /app/ 아래. 로그인 설정은 web/public/config.js (빌드에 그대로 포함)
           cp -r web/dist _site/app
-          node -e "
-            const fs = require('fs');
-            const src = fs.readFileSync('js/config.js', 'utf8');
-            fs.writeFileSync('_site/app/config.js', src);
-          "
           touch _site/.nojekyll
 
       - uses: actions/configure-pages@v5
